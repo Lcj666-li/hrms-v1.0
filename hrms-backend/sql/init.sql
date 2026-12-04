@@ -314,7 +314,8 @@ CREATE TABLE `notice` (
 
 -- ============================================================
 -- 初始化数据
--- 所有初始账号密码均为：123456
+-- 所有初始账号密码均为：Hrms@Demo2026
+-- 演示口令与数据库口令无关；生产环境请自行修改账号口令。
 -- ============================================================
 INSERT INTO `role` (`id`, `code`, `name`, `description`) VALUES
 (1, 'employee', '员工', '员工角色，只能查看和操作本人数据'),
@@ -360,7 +361,7 @@ INSERT INTO `user` (
 (
   1,
   'manager',
-  '$2b$12$neWVxPbNZe8fUKDKV.g7sO9n2kBtkxzLx41MOH2ODrs8suHXn9LHi',
+  '$2b$12$6bJeCw7uMt6J1oFNHYnHc.Tfe2RsFycJoxg6Ge04IBXs.L6KCyAgG',
   2,
   '张经理',
   '男',
@@ -374,7 +375,7 @@ INSERT INTO `user` (
 (
   2,
   'employee',
-  '$2b$12$ZFii5n59nXpTiKlfvBG2gunJP1D/L9LEmMY2FR3/huk57wSVLJN7G',
+  '$2b$12$G7jGq.d/gXGSQwSolELSlOQONI3t19ofPGciOhdxU.H8zm2Vnz3Ai',
   1,
   '李员工',
   '女',

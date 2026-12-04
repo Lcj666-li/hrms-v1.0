@@ -4,11 +4,12 @@
 发布、编辑、删除属于经理权限，放在 app/routers/manager.py 中单独实现。
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.deps import get_current_user
+from app.core.pagination import Page, apply_page, finish_page, pagination
 from app.database import get_db
 from app.models.notice import Notice
 from app.models.user import User
@@ -37,6 +38,8 @@ def _to_read(notice: Notice) -> NoticeRead:
 
 @router.get("", response_model=list[NoticeRead])
 def get_notices(
+    response: Response,
+    page: Page = Depends(pagination),
     _: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[NoticeRead]:
@@ -47,12 +50,13 @@ def get_notices(
     """
 
     # joinedload 一次性取出发布人，避免公告列表出现 N+1 查询。
-    notices = db.scalars(
+    statement = (
         select(Notice)
         .options(joinedload(Notice.author))
         .order_by(Notice.created_at.desc())
-    ).all()
-    return [_to_read(notice) for notice in notices]
+    )
+    notices = db.scalars(apply_page(statement, page)).all()
+    return [_to_read(notice) for notice in finish_page(notices, page, response)]
 
 
 @router.get("/{notice_id}", response_model=NoticeRead)

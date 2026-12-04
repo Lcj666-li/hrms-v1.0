@@ -118,6 +118,19 @@ onUnmounted(() => {
           <el-icon><Bell /></el-icon>
           <template #title>公告管理</template>
         </el-menu-item>
+        <!-- v1.5：主管自己的考勤 / 请假 / 工资，复用员工端页面 -->
+        <el-menu-item index="/manager/me/attendance">
+          <el-icon><Calendar /></el-icon>
+          <template #title>我的考勤</template>
+        </el-menu-item>
+        <el-menu-item index="/manager/me/leave">
+          <el-icon><DocumentChecked /></el-icon>
+          <template #title>我的请假</template>
+        </el-menu-item>
+        <el-menu-item index="/manager/me/salary">
+          <el-icon><Money /></el-icon>
+          <template #title>我的工资</template>
+        </el-menu-item>
       </el-menu>
     </el-aside>
 

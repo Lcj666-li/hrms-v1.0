@@ -16,25 +16,35 @@ from fastapi.middleware.cors import CORSMiddleware
 from app import config
 from app.limits import LIMITER
 from app.orchestrator import Orchestrator
+from app.planner import build_planner
 from app.schemas import ChatRequest, ChatResponse, StepRead, ToolCall
 from app.store import get_trace as store_get_trace
 from app.store import recent as store_recent
 from app.store import stats as store_stats
 from app.tools import list_tools
 
-VERSION = "1.0.0"
+VERSION = "1.5.0"
 
 app = FastAPI(title="HRMS 事务 Agent", version=VERSION,
               description="Planner / Executor 编排，工具级 RBAC + 人工确认")
 
-# 开发期允许 Vite(5173) 直连本服务；生产应改为具体域名
+# 开发期允许 Vite(5173) 直连本服务；来源从 .env 的 AGENT_CORS_ORIGINS 读取，
+# 生产应改为具体域名（v1.0 里这里是写死的）。
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=config.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Planner 由配置决定（默认 hybrid：规则命中高置信意图 0 token，长尾才交 LLM）。
+# 配置写错时不要让整个服务起不来：退回 hybrid 并打印告警。
+try:
+    PLANNER = build_planner(config.PLANNER)
+except ValueError as exc:  # pragma: no cover - 只在 .env 配错时触发
+    print(f"[agent] AGENT_PLANNER 配置无效（{exc}），退回 hybrid")
+    PLANNER = build_planner("hybrid")
 
 
 def _login(username: str, password: str) -> tuple[str, dict]:
@@ -67,7 +77,12 @@ def require_identity(authorization: str | None) -> dict:
         else:
             raise HTTPException(status_code=401, detail="缺少 Authorization: Bearer <token>")
     info = _me(token)
-    return {"token": token, "name": info.get("name"), "role": info.get("role")}
+    return {
+        "token": token,
+        "id": info.get("id"),
+        "name": info.get("name"),
+        "role": info.get("role"),
+    }
 
 
 def require_manager(identity: dict) -> dict:
@@ -86,6 +101,7 @@ def health() -> dict:
         hrms_ok = False
     return {"status": "ok" if hrms_ok else "degraded", "version": VERSION, "hrms": hrms_ok,
             "kb": config.KB_BASE_URL, "llm": bool(config.LLM_API_KEY),
+            "planner": config.PLANNER,
             "rate_limit_per_min": config.RATE_LIMIT_PER_MINUTE}
 
 
@@ -102,17 +118,28 @@ def chat(req: ChatRequest, authorization: str | None = Header(default=None)) -> 
     if req.role and req.role != identity["role"]:
         raise HTTPException(status_code=403, detail="请求里的 role 与 token 不一致")
 
-    allowed, retry_after = LIMITER.check(f"{identity['role']}:{identity['name']}")
+    # 限流按用户 id 计数：v1.0 用的是 role:name，重名员工会互相挤占配额。
+    limit_key = f"user:{identity.get('id') or identity['name']}"
+    allowed, retry_after = LIMITER.check(limit_key)
     if not allowed:
         raise HTTPException(status_code=429, detail=f"请求过于频繁，请 {retry_after} 秒后重试",
                             headers={"Retry-After": str(retry_after)})
+
+    if req.confirmed and not req.confirm_token:
+        # 写操作确认必须带令牌：只有 confirmed=true 而没有令牌，一律拒绝执行。
+        raise HTTPException(status_code=400, detail="确认写操作需要携带 confirm_token")
 
     ctx = {
         "token": identity["token"], "base_url": config.HRMS_BASE_URL, "role": identity["role"],
         "name": identity["name"], "kb_base_url": config.KB_BASE_URL, "kb_subject": config.KB_SUBJECT,
         "session_id": req.session_id or uuid.uuid4().hex[:12],
     }
-    trace = Orchestrator(ctx).run(req.query, confirmed=req.confirmed, session_id=ctx["session_id"])
+    trace = Orchestrator(ctx, planner=PLANNER).run(
+        req.query,
+        confirmed=req.confirmed,
+        session_id=ctx["session_id"],
+        confirm_token=req.confirm_token,
+    )
     if trace.verdict.get("denied"):
         raise HTTPException(status_code=403, detail=trace.verdict.get("deny_reason", "权限不足"))
 
@@ -133,6 +160,7 @@ def chat(req: ChatRequest, authorization: str | None = Header(default=None)) -> 
         steps=[StepRead(index=s.index, tool=s.tool, args=s.args, status=s.status,
                         latency_ms=s.latency_ms, result=s.result, error=s.error) for s in trace.steps],
         pending_action=ToolCall(**pending) if pending else None,
+        confirm_token=trace.verdict.get("confirm_token"),
         verdict={"intent": trace.verdict.get("intent"), "note": trace.verdict.get("note")},
         total_ms=trace.total_ms,
         budget={"max_steps": config.MAX_STEPS, "timeout_s": config.TIMEOUT_SECONDS,

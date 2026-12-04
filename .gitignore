@@ -20,3 +20,9 @@ __pycache__/
 
 #日志
 *.log
+
+#Agent 运行产物（trace / 审计日志，含问题与答案原文，不应入库）
+hrms-agent/traces/
+hrms-agent/eval/compare.json
+hrms-agent/eval/compare.md
+hrms-agent/eval/report_*.json

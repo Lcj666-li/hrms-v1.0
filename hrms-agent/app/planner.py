@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 
 from app import config
 from app.llm_client import LLMError, chat
@@ -24,6 +24,7 @@ MONTH_RE = re.compile(r"(20\d{2}-\d{1,2})")
 
 SYSTEM_PROMPT = """你是 HR 事务 Agent 的 Planner。根据问题从工具中选出调用序列（最多 3 步）。
 规则：只用给定工具；参数符合 schema；含日期区间且要求提交/申请/提上去 → submit_leave（写操作照常调用，系统会要求人工确认）；无关问题返回空数组。
+提交请假必须给出明确的开始与结束日期（YYYY-MM-DD）；用户没说日期时返回空 steps，不要自己编日期。
 输出 JSON：{"steps":[{"tool":"名称","args":{},"why":"原因"}]}
 """
 
@@ -40,12 +41,6 @@ class Plan:
 
 def _this_month() -> str:
     return date.today().strftime("%Y-%m")
-
-
-def _next_week_range() -> tuple[str, str]:
-    today = date.today()
-    monday = today + timedelta(days=(7 - today.weekday()))
-    return str(monday), str(monday + timedelta(days=4))
 
 
 class RulePlanner:
@@ -76,9 +71,17 @@ class RulePlanner:
 
         if any(k in text for k in ("请假", "提交申请", "帮我请")):
             dates = DATE_RE.findall(text)
-            start, end = (dates[0], dates[1]) if len(dates) >= 2 else _next_week_range()
+            if len(dates) < 2:
+                # v1.5：没有明确日期就反问，不要替用户编一个"下周一到周五"。
+                # v1.0 会静默填成下周一~周五，用户点确认才发现请错了时间。
+                return Plan(
+                    intent="submit_leave",
+                    planner=self.name,
+                    note="请告诉我要请的起止日期，例如「帮我请 2026-12-08 到 2026-12-10 的年假」。",
+                )
+            start, end = dates[0], dates[1]
             leave_type = "年假"
-            for name in ("年假", "病假", "事假", "调休"):
+            for name in ("年假", "病假", "事假", "调休", "婚假", "产假"):
                 if name in text:
                     leave_type = name
                     break
@@ -127,7 +130,11 @@ class LLMPlanner:
             plan.planner, plan.fallback = "rule(fallback)", True
             return plan
 
-        role_hint = "\n角色：" + role + ("（主管无个人请假/年假/考勤接口，此类诉求返回空 steps）" if role == "manager" else "。")
+        role_hint = "\n角色：" + role + (
+            "（主管同样可以查自己的考勤/薪资、提交自己的请假；审批类工具仅主管可用）"
+            if role == "manager"
+            else "（员工只能操作自己的数据，审批类工具不可用）。"
+        )
         today_hint = "\n今天是 " + date.today().isoformat() + "。"
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT + role_hint + today_hint},
@@ -216,6 +223,10 @@ class HybridPlanner:
     def plan(self, query: str, role: str) -> Plan:
         rule_plan = self.rule.plan(query, role)
         if rule_plan.calls and self._confident(rule_plan):
+            rule_plan.planner = "hybrid(rule)"
+            return rule_plan
+        if not rule_plan.calls and rule_plan.intent == "submit_leave":
+            # 规则明确识别出"想请假但没给日期"：直接反问，不要交给 LLM 猜一个日期。
             rule_plan.planner = "hybrid(rule)"
             return rule_plan
         llm_plan = self.llm.plan(query, role)

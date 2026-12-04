@@ -243,12 +243,17 @@ function sourcesOf(msg: ChatMessage): Array<{ index: number; title: string }> {
   return []
 }
 
-async function send(query: string, confirmed: boolean, baseId?: string) {
+async function send(query: string, confirmed: boolean, baseId?: string, confirmToken?: string | null) {
   if (!query.trim() || loading.value) return
   loading.value = true
   const id = baseId || uid()
   try {
-    const response = await askAgent({ query, confirmed, session_id: sessionId() })
+    const response = await askAgent({
+      query,
+      confirmed,
+      confirm_token: confirmed ? confirmToken ?? null : null,
+      session_id: sessionId(),
+    })
     messages.value.push({
       id: `${id}-reply-${messages.value.length}`,
       role: 'assistant',
@@ -277,13 +282,31 @@ async function ask(text?: string) {
   await send(query, false)
 }
 
+/**
+ * 确认执行：带上首次返回的 confirm_token。
+ * 服务端会校验令牌（签名、归属、未过期、一次性）并执行令牌里记录的那次调用，
+ * 因此"确认的就是看到的这笔"，与这一轮模型怎么规划无关。
+ */
 async function confirm(msg: ChatMessage) {
   if (!msg.query) return
-  await send(msg.query, true)
+  if (!msg.response?.confirm_token) {
+    messages.value.push({
+      id: uid(),
+      role: 'assistant',
+      text: '确认令牌缺失，请重新发起一次请求。',
+    })
+    scrollToBottom()
+    return
+  }
+  await send(msg.query, true, undefined, msg.response.confirm_token)
 }
 
 function cancel(msg: ChatMessage) {
-  if (msg.response) msg.response.pending_action = null
+  if (msg.response) {
+    msg.response.pending_action = null
+    // 令牌一并作废：取消后不能再拿它去确认。
+    msg.response.confirm_token = null
+  }
   messages.value.push({
     id: uid(),
     role: 'assistant',

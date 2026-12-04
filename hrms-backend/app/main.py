@@ -1,6 +1,6 @@
 """FastAPI 应用入口。"""
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
@@ -32,6 +32,22 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """给所有响应补几个低成本的安全响应头（v1.5 新增）。
+
+    - X-Content-Type-Options: 禁止浏览器"猜"内容类型，降低 MIME 混淆风险；
+    - X-Frame-Options: 禁止页面被 iframe 嵌套，防点击劫持；
+    - Referrer-Policy: 跳转时不泄露完整 URL（URL 里可能带 token 或单号）。
+    """
+
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
 
 
 # 认证接口：登录、获取当前用户

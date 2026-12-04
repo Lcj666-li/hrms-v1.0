@@ -57,12 +57,6 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '我的请假' },
       },
       {
-        path: 'agent-stats',
-        name: 'manager-agent-stats',
-        component: () => import('@/views/manager/AgentStats.vue'),
-        meta: { title: 'Agent 运营面板' },
-      },
-      {
         path: 'notice',
         name: 'employee-notice',
         component: () => import('@/views/employee/Notice.vue'),
@@ -117,10 +111,39 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '请假类型' },
       },
       {
+        // v1.0 把这个页面错挂在 /employee 下（role=employee），
+        // 而管理端菜单指向 /manager/agent-stats —— 路由不存在，
+        // 点菜单会被通配路由甩回登录页再弹回工作台，面板实际不可达。
+        path: 'agent-stats',
+        name: 'manager-agent-stats',
+        component: () => import('@/views/manager/AgentStats.vue'),
+        meta: { title: 'Agent 运营面板' },
+      },
+      {
         path: 'notice',
         name: 'manager-notice',
         component: () => import('@/views/manager/Notice.vue'),
         meta: { title: '公告管理' },
+      },
+      // v1.5：主管也是要打卡、要请假、要看工资条的，
+      // 这里复用员工端页面（后端个人接口已对主管开放）。
+      {
+        path: 'me/attendance',
+        name: 'manager-my-attendance',
+        component: () => import('@/views/employee/Attendance.vue'),
+        meta: { title: '我的考勤' },
+      },
+      {
+        path: 'me/leave',
+        name: 'manager-my-leave',
+        component: () => import('@/views/employee/Leave.vue'),
+        meta: { title: '我的请假' },
+      },
+      {
+        path: 'me/salary',
+        name: 'manager-my-salary',
+        component: () => import('@/views/employee/Salary.vue'),
+        meta: { title: '我的工资' },
       },
     ],
   },

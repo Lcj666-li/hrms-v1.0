@@ -25,12 +25,14 @@ class Settings:
     """项目运行配置。"""
 
     APP_NAME: str = os.getenv("APP_NAME", "HRMS 人事管理系统")
-    APP_VERSION: str = os.getenv("APP_VERSION", "1.0.0")
+    APP_VERSION: str = os.getenv("APP_VERSION", "1.5.0")
     DEBUG: bool = os.getenv("DEBUG", "true").lower() in {"1", "true", "yes", "on"}
 
+    # 默认值里是占位符，不是可用密码：必须通过 .env 的 DATABASE_URL 提供真实凭据。
+    # 仓库里曾硬编码过真实数据库口令并已泄露到公开历史，切勿再把真实密码写回代码。
     DATABASE_URL: str = os.getenv(
         "DATABASE_URL",
-        "mysql+pymysql://root:123456@127.0.0.1:3306/hrms?charset=utf8mb4",
+        "mysql+pymysql://root:CHANGE_ME@127.0.0.1:3306/hrms?charset=utf8mb4",
     )
     # charset=utf8mb4 用于支持中文和 emoji，避免姓名、公告内容出现乱码。
 
@@ -54,6 +56,15 @@ class Settings:
         ).split(",")
         if origin.strip()
     ]
+
+    # 服务监听地址：默认只听本机，避免开发机直接暴露到局域网。
+    # 需要局域网联调时在 .env 里显式设置 SERVER_HOST=0.0.0.0。
+    SERVER_HOST: str = os.getenv("SERVER_HOST", "127.0.0.1")
+    SERVER_PORT: int = int(os.getenv("SERVER_PORT", "8000"))
+
+    # 登录失败限流：同一"用户名 + IP"在窗口内失败超过次数后返回 429。
+    LOGIN_MAX_FAILURES: int = int(os.getenv("LOGIN_MAX_FAILURES", "5"))
+    LOGIN_FAIL_WINDOW_SECONDS: int = int(os.getenv("LOGIN_FAIL_WINDOW_SECONDS", "300"))
 
 
 settings = Settings()

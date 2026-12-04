@@ -17,7 +17,7 @@ DB = dict(
     host=os.getenv("HRMS_DB_HOST", "127.0.0.1"),
     port=int(os.getenv("HRMS_DB_PORT", "3306")),
     user=os.getenv("HRMS_DB_USER", "root"),
-    password=os.getenv("HRMS_DB_PASSWORD", "123456"),
+    password=os.getenv("HRMS_DB_PASSWORD", "CHANGE_ME"),
     database=os.getenv("HRMS_DB_NAME", "hrms"),
     charset="utf8mb4",
 )
