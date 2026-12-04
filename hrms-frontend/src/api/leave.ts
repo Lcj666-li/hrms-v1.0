@@ -43,6 +43,22 @@ export interface LeaveReviewPayload {
   comment?: string | null
 }
 
+/**
+ * 假期余额（v1.5 新增，口径由后端统一给出）。
+ * total_days / remaining_days 为 null 表示该假种不限额度。
+ */
+export interface LeaveBalance {
+  leave_type_id: number
+  code: string
+  leave_type: string
+  is_paid: boolean
+  year: number
+  total_days: number | null
+  used_days: number
+  pending_days: number
+  remaining_days: number | null
+}
+
 // ---------- 员工请假 ----------
 
 export function createLeave(
@@ -56,6 +72,15 @@ export function getMyLeaves(
 ): Promise<LeaveRecord[]> {
   return http.get<LeaveRecord[]>('/leave/my', {
     params: { status },
+  })
+}
+
+/** 查询本人各类假期的年度额度与剩余天数。 */
+export function getMyLeaveBalance(
+  year?: number,
+): Promise<LeaveBalance[]> {
+  return http.get<LeaveBalance[]>('/leave/balance', {
+    params: { year },
   })
 }
 

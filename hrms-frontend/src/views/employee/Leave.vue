@@ -18,7 +18,9 @@ import { Plus, Refresh } from '@element-plus/icons-vue'
 import {
   cancelLeave,
   createLeave,
+  getMyLeaveBalance,
   getMyLeaves,
+  type LeaveBalance,
   type LeaveRecord,
   type LeaveStatus,
 } from '@/api/leave'
@@ -29,6 +31,7 @@ import {
 
 const records = ref<LeaveRecord[]>([])
 const leaveTypes = ref<LeaveType[]>([])
+const balances = ref<LeaveBalance[]>([])
 const loading = ref(false)
 const dialogVisible = ref(false)
 const submitting = ref(false)
@@ -94,6 +97,22 @@ async function loadData() {
   }
 }
 
+/** 余额由后端统一计算（按年份、含待审批占用），页面不做二次统计。 */
+async function loadBalances() {
+  balances.value = await getMyLeaveBalance()
+}
+
+function balanceText(item: LeaveBalance): string {
+  if (item.total_days === null) return '不限额度'
+  return `剩余 ${item.remaining_days ?? 0} / ${item.total_days} 天`
+}
+
+function balanceHint(item: LeaveBalance): string {
+  const parts = [`已用 ${item.used_days} 天`]
+  if (item.pending_days > 0) parts.push(`待审批 ${item.pending_days} 天`)
+  return parts.join(' · ')
+}
+
 async function loadLeaveTypes() {
   leaveTypes.value = await getActiveLeaveTypes()
 }
@@ -131,7 +150,7 @@ async function submitLeave() {
     })
     ElMessage.success('请假申请已提交')
     dialogVisible.value = false
-    await loadData()
+    await Promise.all([loadData(), loadBalances()])
   } finally {
     submitting.value = false
   }
@@ -155,11 +174,11 @@ async function handleCancel(row: LeaveRecord) {
 
   const result = await cancelLeave(row.id)
   ElMessage.success(result.message)
-  await loadData()
+  await Promise.all([loadData(), loadBalances()])
 }
 
 onMounted(async () => {
-  await Promise.all([loadData(), loadLeaveTypes()])
+  await Promise.all([loadData(), loadLeaveTypes(), loadBalances()])
 })
 </script>
 
@@ -175,6 +194,18 @@ onMounted(async () => {
         <el-button type="primary" :icon="Plus" @click="openDialog">
           申请请假
         </el-button>
+      </div>
+    </div>
+
+    <!-- 假期余额：口径与后端一致（按年份统计，待审批也占额度） -->
+    <div v-if="balances.length" class="balance-grid">
+      <div v-for="item in balances" :key="item.leave_type_id" class="balance-card">
+        <div class="balance-name">
+          {{ item.leave_type }}
+          <el-tag v-if="!item.is_paid" size="small" type="info" effect="plain">不带薪</el-tag>
+        </div>
+        <div class="balance-value">{{ balanceText(item) }}</div>
+        <div class="balance-hint">{{ item.year }} 年 · {{ balanceHint(item) }}</div>
       </div>
     </div>
 
@@ -355,6 +386,42 @@ onMounted(async () => {
 .option-note {
   float: right;
   margin-left: 18px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.balance-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.balance-card {
+  padding: 12px 14px;
+  background: #f8fafc;
+  border: 1px solid #e5eaf0;
+  border-radius: 8px;
+}
+
+.balance-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #172033;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.balance-value {
+  margin-top: 6px;
+  color: #2563eb;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.balance-hint {
+  margin-top: 4px;
   color: #94a3b8;
   font-size: 12px;
 }

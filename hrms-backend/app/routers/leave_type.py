@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.deps import require_employee, require_manager
+from app.core.deps import get_current_user, require_manager
 from app.database import get_db
 from app.models.leave_type import LeaveType
 from app.schemas.leave_type import (
@@ -49,10 +49,10 @@ def _ensure_unique(
 
 @router.get("", response_model=list[LeaveTypeRead])
 def get_active_leave_types(
-    _: object = Depends(require_employee),
+    _: object = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[LeaveTypeRead]:
-    """员工获取启用中的请假类型。"""
+    """获取启用中的请假类型（员工与主管通用，主管请假时也要用）。"""
 
     records = db.scalars(
         select(LeaveType)

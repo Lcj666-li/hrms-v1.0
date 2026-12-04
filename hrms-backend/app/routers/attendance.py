@@ -2,11 +2,12 @@
 
 from datetime import date, datetime, time
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.deps import require_employee
+from app.core.deps import get_current_user
+from app.core.pagination import Page, apply_page, finish_page, pagination
 from app.database import get_db
 from app.models.attendance import Attendance
 from app.models.user import User
@@ -85,10 +86,13 @@ def _to_read(
 
 @router.post("/check-in", response_model=AttendanceCheckResponse)
 def check_in(
-    current_user: User = Depends(require_employee),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AttendanceCheckResponse:
-    """上班打卡：当天没有记录时创建，已有上班卡时拒绝重复打卡。"""
+    """上班打卡：当天没有记录时创建，已有上班卡时拒绝重复打卡。
+
+    v1.5：主管同样需要打卡，因此这里从 require_employee 放宽为 get_current_user。
+    """
 
     now = datetime.now()
     today = now.date()
@@ -131,7 +135,7 @@ def check_in(
 
 @router.post("/check-out", response_model=AttendanceCheckResponse)
 def check_out(
-    current_user: User = Depends(require_employee),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AttendanceCheckResponse:
     """下班打卡：必须已经完成上班打卡。"""
@@ -172,18 +176,20 @@ def check_out(
 
 @router.get("/my", response_model=list[AttendanceRead])
 def get_my_attendance(
+    response: Response,
     month: str | None = Query(
         default=None,
         pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
         description="月份，格式 YYYY-MM，不传则查询当前月",
     ),
-    current_user: User = Depends(require_employee),
+    page: Page = Depends(pagination),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[AttendanceRead]:
-    """员工按月份查询自己的考勤记录。"""
+    """按月份查询自己的考勤记录。"""
 
     _, start, end = _month_bounds(month)
-    records = db.scalars(
+    statement = (
         select(Attendance)
         .options(joinedload(Attendance.user))
         .where(
@@ -192,16 +198,17 @@ def get_my_attendance(
             Attendance.date < end,
         )
         .order_by(Attendance.date.desc())
-    ).all()
-    return [_to_read(record) for record in records]
+    )
+    records = db.scalars(apply_page(statement, page)).all()
+    return [_to_read(record) for record in finish_page(records, page, response)]
 
 
 @router.get("/today", response_model=AttendanceRead | None)
 def get_today_attendance(
-    current_user: User = Depends(require_employee),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AttendanceRead | None:
-    """员工查询今日考勤，尚未打卡时返回 null。"""
+    """查询今日考勤，尚未打卡时返回 null。"""
 
     record = db.scalar(
         select(Attendance)

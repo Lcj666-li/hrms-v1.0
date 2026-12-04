@@ -30,6 +30,12 @@ export interface AgentResponse {
   role: string
   steps: AgentStep[]
   pending_action?: { tool: string; args: Record<string, unknown> } | null
+  /**
+   * 待确认时随 pending_action 一起下发（v1.5）。
+   * 确认时必须原样回传：服务端据此执行"用户看到的那一次调用"，
+   * 而不是重新规划一遍——否则确认的可能不是看到的这笔。
+   */
+  confirm_token?: string | null
   verdict?: { intent?: string; note?: string } | null
   total_ms: number
   budget: Record<string, unknown>
@@ -38,6 +44,7 @@ export interface AgentResponse {
 export interface AgentRequest {
   query: string
   confirmed?: boolean
+  confirm_token?: string | null
   session_id?: string
 }
 
@@ -58,6 +65,8 @@ function describeError(error: AxiosError): string {
   const detail = (error.response?.data as { detail?: string } | undefined)?.detail
   if (status === 401) return detail || '未登录或登录已过期，请重新登录'
   if (status === 403) return detail || '当前账号无权执行该操作'
+  if (status === 400) return detail || '请求参数有误'
+  if (status === 429) return detail || '请求过于频繁，请稍后再试'
   if (error.code === 'ERR_NETWORK') return '连不上 Agent 服务（8010），请确认它已启动'
   return detail || error.message || '请求失败'
 }

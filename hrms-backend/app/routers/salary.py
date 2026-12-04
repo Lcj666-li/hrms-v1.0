@@ -3,11 +3,12 @@
 from datetime import datetime
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.deps import require_employee, require_manager
+from app.core.deps import get_current_user, require_manager
+from app.core.pagination import Page, apply_page, finish_page, pagination
 from app.database import get_db
 from app.models.role import Role
 from app.models.salary import SalaryRecord
@@ -129,15 +130,17 @@ def _record_options() -> tuple:
 
 @router.get("/my", response_model=list[SalaryRead])
 def get_my_salary(
+    response: Response,
     month: str | None = Query(
         default=None,
         pattern=SALARY_MONTH_PATTERN,
         description="月份，格式 YYYY-MM",
     ),
-    current_user: User = Depends(require_employee),
+    page: Page = Depends(pagination),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[SalaryRead]:
-    """员工只查看本人已经发放的薪资记录。"""
+    """查看本人已经发放的薪资记录（员工与主管通用）。"""
 
     statement = (
         select(SalaryRecord)
@@ -151,13 +154,17 @@ def get_my_salary(
         statement = statement.where(SalaryRecord.salary_month == month)
 
     records = db.scalars(
-        statement.order_by(SalaryRecord.salary_month.desc())
+        apply_page(
+            statement.order_by(SalaryRecord.salary_month.desc()),
+            page,
+        )
     ).all()
-    return [_to_read(record) for record in records]
+    return [_to_read(record) for record in finish_page(records, page, response)]
 
 
 @manager_router.get("", response_model=list[SalaryRead])
 def get_salary_records(
+    response: Response,
     month: str | None = Query(
         default=None,
         pattern=SALARY_MONTH_PATTERN,
@@ -169,6 +176,7 @@ def get_salary_records(
         alias="status",
         pattern=SALARY_STATUS_PATTERN,
     ),
+    page: Page = Depends(pagination),
     _: User = Depends(require_manager),
     db: Session = Depends(get_db),
 ) -> list[SalaryRead]:
@@ -183,12 +191,15 @@ def get_salary_records(
         statement = statement.where(SalaryRecord.status == salary_status)
 
     records = db.scalars(
-        statement.order_by(
-            SalaryRecord.salary_month.desc(),
-            SalaryRecord.user_id.asc(),
+        apply_page(
+            statement.order_by(
+                SalaryRecord.salary_month.desc(),
+                SalaryRecord.user_id.asc(),
+            ),
+            page,
         )
     ).all()
-    return [_to_read(record) for record in records]
+    return [_to_read(record) for record in finish_page(records, page, response)]
 
 
 @manager_router.post("", response_model=SalaryRead)

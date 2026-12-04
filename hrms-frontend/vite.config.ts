@@ -15,7 +15,9 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
-      host: '0.0.0.0',
+      // v1.5：默认只听本机，避免开发服务器直接暴露到局域网；
+      // 需要局域网联调时设置 VITE_DEV_HOST=0.0.0.0。
+      host: env.VITE_DEV_HOST || '127.0.0.1',
       port: 5173,
       proxy: {
         '/api': {

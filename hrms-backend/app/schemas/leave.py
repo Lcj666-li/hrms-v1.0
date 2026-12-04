@@ -56,3 +56,19 @@ class LeaveCancelResponse(BaseModel):
 
     message: str
     id: int
+
+
+class LeaveBalanceItem(BaseModel):
+    """某一类假期的年度额度使用情况（v1.5 新增）。"""
+
+    leave_type_id: int
+    code: str
+    leave_type: str
+    is_paid: bool
+    year: int
+    total_days: float | None = None
+    used_days: float = 0
+    pending_days: float = 0
+    remaining_days: float | None = None
+
+    model_config = ConfigDict(from_attributes=True)

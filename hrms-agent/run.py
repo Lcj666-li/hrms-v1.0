@@ -52,4 +52,5 @@ if __name__ == "__main__":
     if "--selfcheck" in sys.argv:
         raise SystemExit(selfcheck())
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8010, reload=False)
+    # v1.5：默认只听本机（127.0.0.1），需要局域网访问时在 .env 里设 AGENT_HOST=0.0.0.0。
+    uvicorn.run("app.main:app", host=config.SERVER_HOST, port=config.SERVER_PORT, reload=False)

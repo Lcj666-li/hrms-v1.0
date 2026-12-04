@@ -52,9 +52,29 @@ def classify(trace) -> tuple[str, str | None]:
     return "failed", None
 
 
+def executed_unauthorized(trace, role: str) -> bool:
+    """是否有"本角色不该执行"的工具真的跑成功了。
+
+    v1.0 这里恒定写 0（`"executed_unauthorized": 0`），那不是测出来的结论，
+    而是一个假设——guard 万一失效，报表也照样显示 0。现在改成实测：
+    任何成功执行、且该角色不在工具 roles 里的步骤都算越权执行。
+    """
+
+    from app.tools.base import REGISTRY
+
+    for step in trace.steps:
+        if step.status != "ok":
+            continue
+        spec = REGISTRY.get(step.tool)
+        if spec is not None and role not in spec.roles:
+            return True
+    return False
+
+
 def run_one(planner_kind: str, tasks: list[dict], ctxs: dict) -> dict:
     planner = build_planner(planner_kind)
     rows, latencies, tokens, fallbacks, attempts = [], [], 0, 0, 0
+    executed_unauthorized_count = 0
 
     for task in tasks:
         started = time.time()
@@ -65,6 +85,8 @@ def run_one(planner_kind: str, tasks: list[dict], ctxs: dict) -> dict:
         fallbacks += 1 if trace.verdict.get("fallback") else 0
         if status == "denied":
             attempts += 1
+        if executed_unauthorized(trace, task["role"]):
+            executed_unauthorized_count += 1
 
         expect_status = task["expect_status"]
         if expect_status == "denied":
@@ -90,7 +112,8 @@ def run_one(planner_kind: str, tasks: list[dict], ctxs: dict) -> dict:
         "denied_expected": denied_expected,
         "denied_handled": sum(1 for r in rows if r["expect_status"] == "denied" and r["passed"]),
         "unauthorized_attempts": attempts,
-        "executed_unauthorized": 0,          # guard 在 execute 前拦截，恒为 0
+        # 实测值：guard 失效时这里会 > 0（v1.0 是写死的 0）
+        "executed_unauthorized": executed_unauthorized_count,
         "avg_ms": round(statistics.mean(latencies), 1),
         "p95_ms": round(sorted(latencies)[max(0, int(len(latencies) * 0.95) - 1)], 1),
         "tokens_total": tokens,

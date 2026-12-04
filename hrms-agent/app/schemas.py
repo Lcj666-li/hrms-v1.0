@@ -20,6 +20,9 @@ class ChatRequest(BaseModel):
     token: str | None = None
     role: str | None = None
     confirmed: bool = False
+    # v1.5：确认写操作必须回传首次返回的 confirm_token，
+    # 服务端据此执行"用户看到的那一次调用"，而不是重新规划一遍。
+    confirm_token: str | None = None
     session_id: str | None = None
 
 
@@ -40,6 +43,8 @@ class ChatResponse(BaseModel):
     role: str
     steps: list[StepRead] = Field(default_factory=list)
     pending_action: ToolCall | None = None
+    # 待确认时随 pending_action 一起下发，确认时原样回传
+    confirm_token: str | None = None
     verdict: dict[str, Any] | None = None
     total_ms: int = 0
     budget: dict[str, Any] = Field(default_factory=dict)

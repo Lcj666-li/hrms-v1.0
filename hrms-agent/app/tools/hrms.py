@@ -3,11 +3,18 @@
 这样做的原因：
 - 权限校验、数据校验、审计仍在业务系统里，Agent 不绕过原有边界；
 - 工具只负责"把用户的一句话翻译成一次 API 调用"，好测、好替换。
+
+v1.5 调整：
+- query_my_leave_balance 改为调用后端新增的 /api/leave/balance。
+  v1.0 是在 Agent 侧把 /api/leave/my 全历史累加（不区分年份、还把待审批算作已用），
+  跨年后余额直接失真；现在口径由业务系统统一给出。
+- 个人工具的 roles 与后端对齐：v1.5 起主管同样可以查自己的考勤/薪资、提交自己的请假
+  （后端个人接口已从 require_employee 放宽为 get_current_user）。
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -23,6 +30,10 @@ LEAVE_TYPE_ALIAS = {
     "personal": "personal",
     "调休": "compensatory",
     "compensatory": "compensatory",
+    "婚假": "marriage",
+    "marriage": "marriage",
+    "产假": "maternity",
+    "maternity": "maternity",
 }
 
 
@@ -50,38 +61,36 @@ def _resolve_leave_type(client: httpx.Client, name: str) -> dict:
     for item in items:
         if item.get("code") == code or item.get("name") == name:
             return item
-    raise ValueError(f"未找到请假类型：{name}（可选：年假/病假/事假/调休）")
+    available = "、".join(str(i.get("name")) for i in items) or "无"
+    raise ValueError(f"未找到请假类型：{name}（当前可用：{available}）")
 
 
 @tool(
     name="query_my_leave_balance",
-    description="查询当前员工各类假期的总额度与剩余天数（只返回本人）",
+    description="查询当前用户各类假期的年度额度与剩余天数（只返回本人）",
     params={},
-    roles=("employee",),
+    roles=("employee", "manager"),
 )
 def query_my_leave_balance(ctx: dict) -> dict[str, Any]:
+    """余额口径完全交给后端：按年份统计，已通过 + 待审批都算占用。"""
+
     with _client(ctx) as client:
-        types = client.get("/api/leave-types").json() or []
-        leaves = client.get("/api/leave/my").json() or []
-    used: dict[int, float] = {}
-    for item in leaves:
-        if item.get("status") not in ("approved", "pending"):
-            continue
-        days = _days(str(item["start_date"]), str(item["end_date"]))
-        used[item["leave_type_id"]] = used.get(item["leave_type_id"], 0) + days
-    result = []
-    for item in types:
-        if not item.get("is_active", True):
-            continue
-        total = float(item.get("max_days_per_year") or 0)
-        result.append({
-            "leave_type": item.get("name"),
-            "code": item.get("code"),
-            "total_days": total,
-            "used_days": used.get(item["id"], 0),
-            "remaining_days": round(total - used.get(item["id"], 0), 1),
-        })
-    return {"balances": result, "user": ctx.get("name")}
+        resp = client.get("/api/leave/balance")
+        resp.raise_for_status()
+        rows = resp.json() or []
+    balances = [
+        {
+            "leave_type": row.get("leave_type"),
+            "code": row.get("code"),
+            "year": row.get("year"),
+            "total_days": row.get("total_days"),
+            "used_days": row.get("used_days"),
+            "pending_days": row.get("pending_days"),
+            "remaining_days": row.get("remaining_days"),
+        }
+        for row in rows
+    ]
+    return {"balances": balances, "user": ctx.get("name")}
 
 
 @tool(
@@ -95,10 +104,13 @@ def query_my_attendance(ctx: dict, month: str) -> dict[str, Any]:
         resp = client.get("/api/attendance/my", params={"month": month})
         resp.raise_for_status()
         records = resp.json() or []
-    late = sum(1 for r in records if r.get("status") == "late")
+    # late_early 同时算迟到和早退，和管理端统计口径保持一致。
+    late = sum(1 for r in records if r.get("status") in ("late", "late_early"))
+    early = sum(1 for r in records if r.get("status") in ("early", "late_early"))
     absent = sum(1 for r in records if r.get("status") == "absent")
-    return {"month": month, "records": len(records), "late": late, "absent": absent,
-            "detail": records[:10]}
+    missing = sum(1 for r in records if r.get("status") == "missing")
+    return {"month": month, "records": len(records), "late": late, "early": early,
+            "absent": absent, "missing": missing, "detail": records[:10]}
 
 
 @tool(
@@ -115,8 +127,10 @@ def query_my_salary(ctx: dict, month: str) -> dict[str, Any]:
     if not rows:
         return {"month": month, "found": False}
     row = rows[0]
-    total = float(row.get("total_amount") or row.get("net_amount") or 0)
-    return {"month": month, "found": True, "range": f"{int(total // 1000) * 1000}~{int(total // 1000) * 1000 + 999}",
+    # 只把金额折成千元区间带回模型上下文，精确数字留在业务接口里。
+    total = float(row.get("actual_salary") or row.get("total_amount") or row.get("net_amount") or 0)
+    low = int(total // 1000) * 1000
+    return {"month": month, "found": True, "range": f"{low}~{low + 999}",
             "status": row.get("status")}
 
 
@@ -149,6 +163,12 @@ def submit_leave(ctx: dict, leave_type: str, start_date: str, end_date: str, rea
             "reason": reason,
         }
         resp = client.post("/api/leave", json=payload)
+        if resp.status_code == 400:
+            # 额度不足 / 区间重叠等业务校验由后端兜底（v1.5 起），
+            # 这里把后端的中文原因原样带回，而不是抛一堆 HTTP 细节。
+            detail = (resp.json() or {}).get("detail") or "提交失败"
+            return {"submitted": False, "rejected": True, "reason": detail,
+                    "days": days, "leave_type": type_item.get("name")}
         resp.raise_for_status()
         data = resp.json() or {}
     return {"submitted": True, "leave_id": data.get("id"), "days": days,
@@ -168,7 +188,8 @@ def list_pending_approvals(ctx: dict) -> dict[str, Any]:
         rows = resp.json() or []
     return {"count": len(rows), "items": [
         {"id": r.get("id"), "user": r.get("user_name"), "type": r.get("leave_type_name"),
-         "start": r.get("start_date"), "end": r.get("end_date"), "days": _days(str(r["start_date"]), str(r["end_date"]))}
+         "start": r.get("start_date"), "end": r.get("end_date"),
+         "days": _days(str(r["start_date"]), str(r["end_date"]))}
         for r in rows[:10]
     ]}
 
@@ -194,6 +215,10 @@ def approve_leave(ctx: dict, leave_id: int, comment: str) -> dict[str, Any]:
             return {"approved": False, "idempotent": True, "leave_id": leave_id,
                     "status": old.get("status")}
         resp = client.put(f"/api/manager/leave/{leave_id}/approve", json={"comment": comment})
+        if resp.status_code == 403:
+            # v1.5：主管不能审批自己的请假单
+            detail = (resp.json() or {}).get("detail") or "无权审批该申请"
+            return {"approved": False, "rejected": True, "reason": detail, "leave_id": leave_id}
         resp.raise_for_status()
         data = resp.json() or {}
     return {"approved": True, "leave_id": leave_id, "status": data.get("status")}

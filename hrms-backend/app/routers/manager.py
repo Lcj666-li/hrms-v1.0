@@ -2,11 +2,12 @@
 
 from datetime import date, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.deps import require_manager
+from app.core.pagination import Page, apply_page, finish_page, pagination
 from app.core.security import get_password_hash
 from app.database import get_db
 from app.models.attendance import Attendance
@@ -238,12 +239,14 @@ def get_positions(
 
 @router.get("/employees", response_model=list[UserProfileRead])
 def get_employees(
+    response: Response,
+    page: Page = Depends(pagination),
     _: User = Depends(require_manager),
     db: Session = Depends(get_db),
 ) -> list[UserProfileRead]:
     """经理查看全部员工。"""
 
-    employees = db.scalars(
+    statement = (
         select(User)
         .options(
             joinedload(User.role_ref),
@@ -253,8 +256,12 @@ def get_employees(
         # 员工管理只能看到 employee，不能把经理账号当成员工编辑。
         .where(User.role_ref.has(Role.code == "employee"))
         .order_by(User.id.asc())
-    ).all()
-    return [UserProfileRead.model_validate(employee) for employee in employees]
+    )
+    employees = db.scalars(apply_page(statement, page)).all()
+    return [
+        UserProfileRead.model_validate(employee)
+        for employee in finish_page(employees, page, response)
+    ]
 
 
 @router.post("/employees", response_model=UserProfileRead)
@@ -394,9 +401,11 @@ def toggle_employee_status(
 
 @router.get("/attendance", response_model=list[AttendanceRead])
 def get_all_attendance(
+    response: Response,
     attendance_date: date | None = Query(default=None, alias="date"),
     department: str | None = Query(default=None),
     name: str | None = Query(default=None),
+    page: Page = Depends(pagination),
     _: User = Depends(require_manager),
     db: Session = Depends(get_db),
 ) -> list[AttendanceRead]:
@@ -422,12 +431,15 @@ def get_all_attendance(
         statement = statement.where(User.name.like(f"%{name}%"))
 
     records = db.scalars(
-        statement.order_by(
-            Attendance.date.desc(),
-            User.name.asc(),
+        apply_page(
+            statement.order_by(
+                Attendance.date.desc(),
+                User.name.asc(),
+            ),
+            page,
         )
     ).all()
-    return [_attendance_to_read(record) for record in records]
+    return [_attendance_to_read(record) for record in finish_page(records, page, response)]
 
 
 @router.get("/attendance/stat", response_model=AttendanceStat)
@@ -484,12 +496,14 @@ def get_attendance_stat(
 
 @router.get("/leave/pending", response_model=list[LeaveRead])
 def get_pending_leaves(
+    response: Response,
+    page: Page = Depends(pagination),
     _: User = Depends(require_manager),
     db: Session = Depends(get_db),
 ) -> list[LeaveRead]:
     """经理查看待审批请假申请。"""
 
-    records = db.scalars(
+    statement = (
         select(LeaveRequest)
         .options(
             joinedload(LeaveRequest.user),
@@ -499,18 +513,21 @@ def get_pending_leaves(
         # 先提交的申请先显示，符合日常审批顺序。
         .where(LeaveRequest.status == "pending")
         .order_by(LeaveRequest.created_at.asc())
-    ).all()
-    return [_leave_to_read(record) for record in records]
+    )
+    records = db.scalars(apply_page(statement, page)).all()
+    return [_leave_to_read(record) for record in finish_page(records, page, response)]
 
 
 @router.get("/leave/history", response_model=list[LeaveRead])
 def get_leave_history(
+    response: Response,
+    page: Page = Depends(pagination),
     _: User = Depends(require_manager),
     db: Session = Depends(get_db),
 ) -> list[LeaveRead]:
     """经理查看已审批和已撤销的历史记录。"""
 
-    records = db.scalars(
+    statement = (
         select(LeaveRequest)
         .options(
             joinedload(LeaveRequest.user),
@@ -525,8 +542,58 @@ def get_leave_history(
             LeaveRequest.approve_time.desc(),
             LeaveRequest.created_at.desc(),
         )
-    ).all()
-    return [_leave_to_read(record) for record in records]
+    )
+    records = db.scalars(apply_page(statement, page)).all()
+    return [_leave_to_read(record) for record in finish_page(records, page, response)]
+
+
+def _review_leave(
+    db: Session,
+    leave_id: int,
+    comment: str | None,
+    current_manager: User,
+    new_status: str,
+) -> LeaveRead:
+    """审批请假申请的公共逻辑：通过与驳回只有目标状态不同。
+
+    v1.5 新增：禁止经理审批自己的请假单（主管现在也能提交请假，
+    如果允许自审批，等于给主管开了"自己批自己"的后门）。
+    """
+
+    record = db.scalar(
+        select(LeaveRequest)
+        .options(
+            joinedload(LeaveRequest.user),
+            joinedload(LeaveRequest.leave_type),
+            joinedload(LeaveRequest.approver),
+        )
+        .where(LeaveRequest.id == leave_id)
+    )
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="请假申请不存在",
+        )
+    if record.user_id == current_manager.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="不能审批自己的请假申请，请由其他主管处理",
+        )
+    # 只有 pending 才能审批，防止两个经理重复处理同一条申请。
+    if record.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="该申请已经处理，不能重复审批",
+        )
+
+    record.status = new_status
+    # 记录审批人和审批时间，形成可追溯的历史。
+    record.approver_id = current_manager.id
+    record.approve_comment = comment
+    record.approve_time = datetime.now()
+    db.commit()
+    db.refresh(record)
+    return _leave_to_read(record)
 
 
 @router.put("/leave/{leave_id}/approve", response_model=LeaveRead)
@@ -538,35 +605,13 @@ def approve_leave(
 ) -> LeaveRead:
     """经理通过请假申请。"""
 
-    record = db.scalar(
-        select(LeaveRequest)
-        .options(
-            joinedload(LeaveRequest.user),
-            joinedload(LeaveRequest.leave_type),
-            joinedload(LeaveRequest.approver),
-        )
-        .where(LeaveRequest.id == leave_id)
+    return _review_leave(
+        db,
+        leave_id,
+        payload.comment,
+        current_manager,
+        "approved",
     )
-    if record is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="请假申请不存在",
-        )
-    # 只有 pending 才能审批，防止两个经理重复处理同一条申请。
-    if record.status != "pending":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="该申请已经处理，不能重复审批",
-        )
-
-    record.status = "approved"
-    # 记录审批人和审批时间，形成可追溯的历史。
-    record.approver_id = current_manager.id
-    record.approve_comment = payload.comment
-    record.approve_time = datetime.now()
-    db.commit()
-    db.refresh(record)
-    return _leave_to_read(record)
 
 
 @router.put("/leave/{leave_id}/reject", response_model=LeaveRead)
@@ -578,34 +623,13 @@ def reject_leave(
 ) -> LeaveRead:
     """经理驳回请假申请。"""
 
-    record = db.scalar(
-        select(LeaveRequest)
-        .options(
-            joinedload(LeaveRequest.user),
-            joinedload(LeaveRequest.leave_type),
-            joinedload(LeaveRequest.approver),
-        )
-        .where(LeaveRequest.id == leave_id)
+    return _review_leave(
+        db,
+        leave_id,
+        payload.comment,
+        current_manager,
+        "rejected",
     )
-    if record is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="请假申请不存在",
-        )
-    # 驳回与通过使用相同的状态保护，保证审批结果不可重复覆盖。
-    if record.status != "pending":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="该申请已经处理，不能重复审批",
-        )
-
-    record.status = "rejected"
-    record.approver_id = current_manager.id
-    record.approve_comment = payload.comment
-    record.approve_time = datetime.now()
-    db.commit()
-    db.refresh(record)
-    return _leave_to_read(record)
 
 
 @router.post("/notice", response_model=NoticeRead)
